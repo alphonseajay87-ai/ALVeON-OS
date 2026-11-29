@@ -1,0 +1,97 @@
+name: Build ALVéON OS IPA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      llama_tag:
+        description: "Tag llama.cpp (ex. b11429). Vide = version épinglée dans le workflow."
+        required: false
+        default: ""
+
+env:
+  # Version épinglée de llama.cpp : le wrapper Swift (LlamaEngine.swift) est écrit
+  # contre cette API. Pour mettre à jour, changer ce tag puis relancer la CI.
+  LLAMA_TAG_DEFAULT: b11429
+
+jobs:
+  test:
+    name: Tests unitaires (simulateur)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Récupérer llama.xcframework
+        run: bash scripts/fetch-llama.sh "${{ github.event.inputs.llama_tag || env.LLAMA_TAG_DEFAULT }}"
+
+      - name: Installer XcodeGen
+        run: brew install xcodegen
+
+      - name: Générer le projet Xcode
+        run: xcodegen generate
+
+      - name: Lancer les tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project ALVeONOS.xcodeproj \
+            -scheme ALVeONOS \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            CODE_SIGNING_ALLOWED=NO | tee test.log | tail -n 80
+
+      - name: Publier le journal en cas d'échec
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log
+          path: test.log
+
+  build-ipa:
+    name: Construire l'IPA (non signée)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Récupérer llama.xcframework
+        run: bash scripts/fetch-llama.sh "${{ github.event.inputs.llama_tag || env.LLAMA_TAG_DEFAULT }}"
+
+      - name: Installer XcodeGen
+        run: brew install xcodegen
+
+      - name: Générer le projet Xcode
+        run: xcodegen generate
+
+      - name: Compiler pour iPhone (sans signature)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ALVeONOS.xcodeproj \
+            -scheme ALVeONOS \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" | tee build.log | tail -n 60
+
+      - name: Empaqueter l'IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/ALVeONOS.app Payload/
+          zip -qry ALVeON-OS.ipa Payload
+          ls -lh ALVeON-OS.ipa
+
+      - name: Publier l'IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALVeON-OS-ipa
+          path: ALVeON-OS.ipa
+
+      - name: Publier le journal en cas d'échec
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
