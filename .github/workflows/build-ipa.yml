@@ -1,30 +1,45 @@
-name: Build ALVéON OS IPA
+name: Build ALVeON OS IPA
 
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
-    inputs:
-      llama_tag:
-        description: "Tag llama.cpp (ex. b11429). Vide = version épinglée dans le workflow."
-        required: false
-        default: ""
 
 env:
-  LLAMA_TAG_DEFAULT: b11429
+  # Version de llama.cpp contre laquelle le code Swift a été vérifié (llama.h relu ligne par ligne).
+  # Ne pas changer sans me demander : l'API C de llama.cpp change souvent.
+  LLAMA_TAG: b11429
 
 jobs:
   build-ipa:
-    name: Construire l'IPA (non signée)
+    name: Construire l'IPA
     runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 40
 
-      - name: Récupérer llama.xcframework
-        run: bash scripts/fetch-llama.sh "${{ github.event.inputs.llama_tag || env.LLAMA_TAG_DEFAULT }}"
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Télécharger llama.xcframework
+        run: |
+          set -euo pipefail
+          URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-xcframework.zip"
+          echo "Téléchargement : $URL"
+          curl -fL --retry 3 --retry-delay 5 -o llama.zip "$URL"
+          mkdir -p llama_tmp Frameworks
+          unzip -q llama.zip -d llama_tmp
+          FW="$(find llama_tmp -type d -name llama.xcframework | head -n 1)"
+          test -n "$FW" || { echo "llama.xcframework introuvable dans l'archive"; find llama_tmp -maxdepth 3; exit 1; }
+          rm -rf Frameworks/llama.xcframework
+          cp -R "$FW" Frameworks/llama.xcframework
+          test -f Frameworks/llama.xcframework/ios-arm64/llama.framework/llama
+          echo "Tranches disponibles :"
+          ls Frameworks/llama.xcframework
 
       - name: Installer XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install xcodegen
 
       - name: Générer le projet Xcode
@@ -36,18 +51,46 @@ jobs:
           xcodebuild build \
             -project ALVeONOS.xcodeproj \
             -scheme ALVeONOS \
-            -sdk iphoneos \
             -configuration Release \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" | tee build.log | tail -n 80
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log | tail -n 40
+
+      - name: Afficher les erreurs de compilation
+        if: failure()
+        run: grep -nE "error:|fatal error|BUILD FAILED" build.log | head -n 60 || true
+
+      - name: Vérifier l'application compilée
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/ALVeONOS.app"
+          test -d "$APP"
+          test -f "$APP/ALVeONOS"
+          test -f "$APP/Frameworks/llama.framework/llama"
+          plutil -lint "$APP/Info.plist"
+          echo "Identifiant : $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+          echo "iOS minimum : $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")"
+          # Garde-fou : le vrai moteur llama.cpp doit être compilé dans l'app (pas le moteur factice).
+          # (fichiers intermédiaires : "cmd | grep -q" peut échouer à tort avec pipefail, à cause d'un SIGPIPE)
+          nm -u "$APP/ALVeONOS" > symbols.txt
+          grep -q "_llama_decode" symbols.txt || { echo "ERREUR : le moteur llama.cpp n'est pas lié à l'app"; exit 1; }
+          # Garde-fou : le dossier Frameworks doit être dans le chemin de recherche de dyld.
+          otool -l "$APP/ALVeONOS" > loadcmds.txt
+          grep -A2 LC_RPATH loadcmds.txt > rpaths.txt || true
+          grep -q "@executable_path/Frameworks" rpaths.txt || { echo "ERREUR : rpath Frameworks manquant"; exit 1; }
+          lipo -info "$APP/Frameworks/llama.framework/llama"
 
       - name: Empaqueter l'IPA
         run: |
-          mkdir -p Payload
+          set -euo pipefail
+          rm -rf Payload ALVeON-OS.ipa
+          mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ALVeONOS.app Payload/
           zip -qry ALVeON-OS.ipa Payload
+          unzip -l ALVeON-OS.ipa | grep -E "Payload/ALVeONOS.app/(ALVeONOS|Info.plist|Frameworks/llama.framework/llama)$"
           ls -lh ALVeON-OS.ipa
 
       - name: Publier l'IPA
@@ -55,10 +98,12 @@ jobs:
         with:
           name: ALVeON-OS-ipa
           path: ALVeON-OS.ipa
+          if-no-files-found: error
 
-      - name: Publier le journal en cas d'échec
-        if: failure()
+      - name: Publier le journal de compilation
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
           path: build.log
+          if-no-files-found: ignore
