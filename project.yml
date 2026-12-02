@@ -1,0 +1,47 @@
+name: ALVeONOS
+
+options:
+  bundleIdPrefix: com.alveon
+  deploymentTarget:
+    iOS: "16.4"          # minimum imposé par llama.framework (MinimumOSVersion 16.4)
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"  # Xcode n'accepte que 5.0 ou 6.0 (pas 5.9)
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+
+targets:
+  ALVeONOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: ALVeONOS
+    dependencies:
+      - framework: Frameworks/llama.xcframework
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.alveon.os
+        PRODUCT_NAME: ALVeONOS
+        INFOPLIST_FILE: Config/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: "NO"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+
+schemes:
+  ALVeONOS:
+    build:
+      targets:
+        ALVeONOS: all
+    run:
+      config: Debug
+    archive:
+      config: Release
