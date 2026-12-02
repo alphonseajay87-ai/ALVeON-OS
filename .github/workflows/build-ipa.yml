@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write   # nécessaire uniquement pour publier l'IPA dans « Releases »
+
 env:
   # Version de llama.cpp contre laquelle le code Swift a été vérifié (llama.h relu ligne par ligne).
   # Ne pas changer sans me demander : l'API C de llama.cpp change souvent.
@@ -82,6 +85,13 @@ jobs:
           grep -A2 LC_RPATH loadcmds.txt > rpaths.txt || true
           grep -q "@executable_path/Frameworks" rpaths.txt || { echo "ERREUR : rpath Frameworks manquant"; exit 1; }
           lipo -info "$APP/Frameworks/llama.framework/llama"
+          # Garde-fou : le framework embarqué doit avoir son propre Info.plist (sinon Sideloadly / iOS le refusent).
+          FWP="$APP/Frameworks/llama.framework/Info.plist"
+          test -f "$FWP" || { echo "ERREUR : Info.plist manquant dans llama.framework"; exit 1; }
+          plutil -lint "$FWP"
+          echo "Exécutable du framework : $(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$FWP" || echo inconnu)"
+          # L'app ne doit contenir aucune signature invalide héritée du build : Sideloadly signe lui-même.
+          ls "$APP/Frameworks"
 
       - name: Empaqueter l'IPA
         run: |
@@ -107,3 +117,19 @@ jobs:
           name: build-log
           path: build.log
           if-no-files-found: ignore
+
+      # Publie l'IPA dans l'onglet « Releases » : un simple fichier .ipa à télécharger (plus besoin de dézipper l'artefact).
+      # « continue-on-error » : si cette étape échoue, l'artefact ci-dessus reste disponible.
+      - name: Publier l'IPA dans Releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release delete latest-build --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest-build ALVeON-OS.ipa \
+            --title "ALVéON OS — dernière version" \
+            --notes "IPA non signé à installer avec Sideloadly. Compilé depuis le commit ${GITHUB_SHA::7}." \
+            --prerelease \
+            --target "${{ github.sha }}"
